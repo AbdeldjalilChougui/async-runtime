@@ -1,0 +1,15 @@
+[package]
+name = "async-runtime"
+version = "0.1.0"
+edition = "2021"
+authors = ["Abdeldjalil Chougui"]
+license = "MIT"
+description = "A small async runtime from scratch: local and work-stealing executors, mio reactor, TCP and timers"
+
+[dependencies]
+mio = { version = "1", features = ["os-poll", "net"] }
+crossbeam-deque = "0.8"
+slab = "0.4"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "time"] }
