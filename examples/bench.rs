@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nHello, world!";
+const RESPONSE: &[u8] =
+    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nHello, world!";
 const REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
 const TASKS: usize = 200_000;
 
@@ -31,7 +32,14 @@ fn spawn_ours() -> Duration {
     let rt = async_runtime::Runtime::new(workers()).unwrap();
     let t = Instant::now();
     rt.block_on(async {
-        let hs: Vec<_> = (0..TASKS).map(|i| async_runtime::spawn(async move { async_runtime::yield_now().await; i })).collect();
+        let hs: Vec<_> = (0..TASKS)
+            .map(|i| {
+                async_runtime::spawn(async move {
+                    async_runtime::yield_now().await;
+                    i
+                })
+            })
+            .collect();
         for h in hs {
             h.await.unwrap();
         }
@@ -43,7 +51,14 @@ fn spawn_tokio() -> Duration {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(workers()).build().unwrap();
     let t = Instant::now();
     rt.block_on(async {
-        let hs: Vec<_> = (0..TASKS).map(|i| tokio::spawn(async move { tokio::task::yield_now().await; i })).collect();
+        let hs: Vec<_> = (0..TASKS)
+            .map(|i| {
+                tokio::spawn(async move {
+                    tokio::task::yield_now().await;
+                    i
+                })
+            })
+            .collect();
         for h in hs {
             h.await.unwrap();
         }
@@ -62,10 +77,15 @@ fn server_ours() -> (SocketAddr, Box<dyn FnOnce()>) {
                     let _ = s.set_nodelay(true);
                     let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
                     loop {
-                        let n = match s.read(&mut chunk).await { Ok(0) | Err(_) => return, Ok(n) => n };
+                        let n = match s.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
                         buf.extend_from_slice(&chunk[..n]);
                         let k = count_requests(&mut buf);
-                        if s.write_all(&RESPONSE.repeat(k)).await.is_err() { return; }
+                        if s.write_all(&RESPONSE.repeat(k)).await.is_err() {
+                            return;
+                        }
                     }
                 });
             }
@@ -77,7 +97,8 @@ fn server_ours() -> (SocketAddr, Box<dyn FnOnce()>) {
 
 fn server_tokio() -> (SocketAddr, Box<dyn FnOnce()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(workers()).enable_all().build().unwrap();
+    let rt =
+        tokio::runtime::Builder::new_multi_thread().worker_threads(workers()).enable_all().build().unwrap();
     let addr = rt.block_on(async {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let a = l.local_addr().unwrap();
@@ -87,10 +108,15 @@ fn server_tokio() -> (SocketAddr, Box<dyn FnOnce()>) {
                     let _ = s.set_nodelay(true);
                     let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
                     loop {
-                        let n = match s.read(&mut chunk).await { Ok(0) | Err(_) => return, Ok(n) => n };
+                        let n = match s.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
                         buf.extend_from_slice(&chunk[..n]);
                         let k = count_requests(&mut buf);
-                        if s.write_all(&RESPONSE.repeat(k)).await.is_err() { return; }
+                        if s.write_all(&RESPONSE.repeat(k)).await.is_err() {
+                            return;
+                        }
                     }
                 });
             }

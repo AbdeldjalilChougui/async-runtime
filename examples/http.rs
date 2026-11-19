@@ -4,7 +4,8 @@
 use async_runtime::net::{TcpListener, TcpStream};
 use async_runtime::{spawn, LocalRuntime, Runtime};
 
-const RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nHello, world!";
+const RESPONSE: &[u8] =
+    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nHello, world!";
 
 /// Handles pipelined GETs: one response per "\r\n\r\n" seen. Bodies are not supported.
 async fn conn(s: TcpStream) {
@@ -45,6 +46,8 @@ fn main() {
     if args.iter().any(|a| a == "--local") {
         LocalRuntime::new().unwrap().block_on(serve(port));
     } else {
-        Runtime::new(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)).unwrap().block_on(serve(port));
+        Runtime::new(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4))
+            .unwrap()
+            .block_on(serve(port));
     }
 }

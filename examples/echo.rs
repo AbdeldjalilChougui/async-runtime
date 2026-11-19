@@ -39,6 +39,8 @@ fn main() {
     if local {
         LocalRuntime::new().unwrap().block_on(serve(port));
     } else {
-        Runtime::new(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)).unwrap().block_on(serve(port));
+        Runtime::new(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4))
+            .unwrap()
+            .block_on(serve(port));
     }
 }

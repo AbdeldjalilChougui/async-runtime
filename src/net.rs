@@ -89,7 +89,9 @@ impl TcpStream {
                 }
                 match s.inner.peer_addr() {
                     Ok(_) => Ok(()),
-                    Err(e) if e.kind() == io::ErrorKind::NotConnected => Err(io::ErrorKind::WouldBlock.into()),
+                    Err(e) if e.kind() == io::ErrorKind::NotConnected => {
+                        Err(io::ErrorKind::WouldBlock.into())
+                    }
                     Err(e) => Err(e),
                 }
             })
