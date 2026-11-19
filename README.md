@@ -67,13 +67,53 @@ rt.block_on(async {
 
 ## Tests
 
-`cargo test` (17 tests in `tests/runtime.rs`): cross-thread wakeups on both runtimes,
+`cargo test` runs 22 tests.
+
+**`tests/runtime.rs` (17):** cross-thread wakeups on both runtimes,
 "100 wakes before a poll runs the task at most a couple of times", `yield_now` interleaving
 order, timers firing in deadline order on both runtimes, sleep accuracy, `timeout`,
 cancelled timers not keeping the runtime alive, `join` concurrency, panics → `JoinError`,
 work actually being stolen (tasks run on more than one worker), 10 000 spawned tasks,
 100 concurrent async echo clients (multi) and 50 (local), blocking std clients, connection
 refused, EOF after `shutdown(Write)`.
+
+**Deterministic lost-wake-up tests, `src/lost_wakeup_tests.rs` (5).** Stress runs only
+*might* hit the windows the three re-checks guard. So the runtime has a few `cfg(test)`-only
+hooks (`src/hooks.rs`, compiled out of normal builds). Each hook calls a test closure at one
+exact point, and the test injects the event right there:
+
+| test | injected event | at |
+|---|---|---|
+| `poll_io_readiness_between_wouldblock_and_park` | a client connects and the test drives `reactor.turn` itself, consuming the edge-triggered event while no waker is stored | after `accept` returned `WouldBlock`, before `park` stores the waker |
+| `multi_wake_before_sleeper_registration` | wake from another thread (goes to the injector; `wake_one` finds no sleeper) | worker found no task, not yet registered as sleeper |
+| `multi_wake_after_sleeper_registration` | same | registered and re-checked, before `park_timeout` |
+| `local_wake_before_parked_flag` | wake from another thread (sees `parked == false`, skips the eventfd) | queue drained, before `parked = true` |
+| `local_wake_before_reactor_turn` | same (sees `parked == true`, writes the eventfd) | queue re-checked empty, before `reactor.turn` |
+
+Every test runs on its own thread with a 10 s deadline, so a lost wake-up fails the test
+instead of hanging it. The multi-thread tests use a one-hour park timeout, so the 50 ms
+safety net cannot hide a bug. Each test catches its bug: removing the `poll_io` re-check, the
+worker's `has_work()` re-check, the local queue re-check or the local eventfd write each
+makes exactly the matching test fail, and only that one.
+
+**loom model, `tests/loom_park.rs` (5, only under `cfg(loom)`):**
+
+```sh
+RUSTFLAGS="--cfg loom" cargo test --release --test loom_park
+# add --target-dir target/loom to keep the normal build cache intact
+```
+
+[loom](https://github.com/tokio-rs/loom) runs a small standalone copy of each handshake under
+every thread interleaving: sleeper registration → re-check → `park` against push →
+`wake_one` → `unpark`, and `parked` flag → re-check → `turn` against push → "eventfd only
+if parked". A lost wake-up leaves a thread blocked forever, which loom reports as a deadlock.
+The copies use loom's atomics, `Mutex`, `Condvar` and `park`, because loom cannot see inside
+`crossbeam-deque` or epoll. Results: one worker (29 interleavings), two workers + two wakes
+(5 990, preemption bound 3), and the local executor (80) all pass. The same models with the
+re-check removed must deadlock. loom aborts the process on a deadlock, so those two tests
+re-run themselves in a child process and assert that it failed with loom's deadlock report.
+The whole run takes about a second. Tokio (used only by the bench example) does not build
+under `--cfg loom`, so it is a `cfg(not(loom))` dev-dependency.
 
 ## Benchmark vs Tokio
 

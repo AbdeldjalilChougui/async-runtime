@@ -1,6 +1,6 @@
 [package]
 name = "async-runtime"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 authors = ["Abdeldjalil Chougui"]
 license = "MIT"
@@ -11,5 +11,13 @@ mio = { version = "1", features = ["os-poll", "net"] }
 crossbeam-deque = "0.8"
 slab = "0.4"
 
-[dev-dependencies]
+# Only the bench example uses Tokio; it does not build under `--cfg loom`.
+[target.'cfg(not(loom))'.dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "time"] }
+
+# Model checking of the park/notify handshakes: RUSTFLAGS="--cfg loom" cargo test --release --test loom_park
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }

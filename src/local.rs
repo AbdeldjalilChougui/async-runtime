@@ -26,6 +26,9 @@ struct Queue {
     ready: Mutex<VecDeque<usize>>,
     parked: AtomicBool,
     reactor: Arc<Reactor>,
+    /// Test seam: called on the way into `reactor.turn`.
+    #[cfg(test)]
+    idle_hook: crate::hooks::Hook<crate::hooks::LocalIdle>,
 }
 
 struct TaskWaker {
@@ -104,6 +107,8 @@ impl LocalRuntime {
             ready: Mutex::new(VecDeque::new()),
             parked: AtomicBool::new(false),
             reactor: Reactor::new()?,
+            #[cfg(test)]
+            idle_hook: Default::default(),
         });
         Ok(LocalRuntime { state: Rc::new(State { tasks: RefCell::new(Slab::new()), queue }) })
     }
@@ -120,6 +125,11 @@ impl LocalRuntime {
     /// Number of tasks that have not finished yet.
     pub fn live_tasks(&self) -> usize {
         self.state.tasks.borrow().len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_idle_hook(&self, f: impl FnMut(crate::hooks::LocalIdle) + Send + 'static) {
+        self.state.queue.idle_hook.set(f);
     }
 
     pub fn block_on<F: Future>(&self, f: F) -> F::Output {
@@ -144,8 +154,12 @@ impl LocalRuntime {
             }
             // Nothing runnable: block in the reactor. `parked` is set *before* the final
             // emptiness check so a concurrent waker either sees it or we see its push.
+            #[cfg(test)]
+            queue.idle_hook.call(crate::hooks::LocalIdle::BeforeParkedFlag);
             queue.parked.store(true, SeqCst);
             if queue.ready.lock().unwrap().is_empty() {
+                #[cfg(test)]
+                queue.idle_hook.call(crate::hooks::LocalIdle::BeforeTurn);
                 queue.reactor.turn(None).expect("reactor failed");
             }
             queue.parked.store(false, SeqCst);

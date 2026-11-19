@@ -20,6 +20,8 @@ fn poll_io<R>(
         io.clear(d);
         match op() {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                #[cfg(test)]
+                io.before_park.call(d);
                 if io.park(d, cx.waker()) {
                     continue; // readiness raced with us; try again
                 }
@@ -50,6 +52,11 @@ impl TcpListener {
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.inner.local_addr()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scheduled_io(&self) -> &Arc<ScheduledIo> {
+        &self.io
     }
 
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {

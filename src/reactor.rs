@@ -29,6 +29,9 @@ pub(crate) struct ScheduledIo {
     write_ready: AtomicBool,
     read_waker: Mutex<Option<Waker>>,
     write_waker: Mutex<Option<Waker>>,
+    /// Test seam: called by `poll_io` between `WouldBlock` and `park`.
+    #[cfg(test)]
+    pub(crate) before_park: crate::hooks::Hook<Direction>,
 }
 
 impl ScheduledIo {

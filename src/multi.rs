@@ -67,6 +67,11 @@ pub(crate) struct Shared {
     live: AtomicUsize,
     /// Counts tasks taken from a sibling's deque, for tests and curiosity.
     pub(crate) steals: AtomicUsize,
+    /// How long an idle worker parks before re-polling the queues (a safety net only).
+    park_timeout: Duration,
+    /// Test seam: called on the way to `park_timeout`.
+    #[cfg(test)]
+    idle_hook: crate::hooks::Hook<crate::hooks::WorkerIdle>,
 }
 
 thread_local! {
@@ -157,6 +162,8 @@ fn worker_loop(shared: Arc<Shared>, local: Worker<Arc<Task>>, index: usize) {
         match task {
             Some(t) => t.run(),
             None => {
+                #[cfg(test)]
+                shared.idle_hook.call(crate::hooks::WorkerIdle::BeforeRegister);
                 // Register as a sleeper, re-check, then park. A push after registration
                 // unparks us, so no wake-up is lost; the timeout is only a safety net.
                 shared.sleepers.lock().unwrap().push(thread::current());
@@ -165,7 +172,9 @@ fn worker_loop(shared: Arc<Shared>, local: Worker<Arc<Task>>, index: usize) {
                     shared.sleepers.lock().unwrap().retain(|t| t.id() != id);
                     continue;
                 }
-                thread::park_timeout(Duration::from_millis(50));
+                #[cfg(test)]
+                shared.idle_hook.call(crate::hooks::WorkerIdle::BeforePark);
+                thread::park_timeout(shared.park_timeout);
                 let id = thread::current().id();
                 shared.sleepers.lock().unwrap().retain(|t| t.id() != id);
             }
@@ -183,6 +192,10 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(workers: usize) -> io::Result<Self> {
+        Self::with_park_timeout(workers, Duration::from_millis(50))
+    }
+
+    fn with_park_timeout(workers: usize, park_timeout: Duration) -> io::Result<Self> {
         let workers = workers.max(1);
         let shared = Arc::new(Shared {
             injector: Injector::new(),
@@ -192,6 +205,9 @@ impl Runtime {
             shutdown: AtomicBool::new(false),
             live: AtomicUsize::new(0),
             steals: AtomicUsize::new(0),
+            park_timeout,
+            #[cfg(test)]
+            idle_hook: Default::default(),
         });
         let locals: Vec<Worker<Arc<Task>>> = (0..workers).map(|_| Worker::new_lifo()).collect();
         *shared.stealers.lock().unwrap() = locals.iter().map(|w| w.stealer()).collect();
@@ -215,6 +231,18 @@ impl Runtime {
             }
         })?);
         Ok(Runtime { shared, threads })
+    }
+
+    /// Test constructor: a park timeout long enough that a lost wake-up cannot be hidden by
+    /// the safety net, plus access to the idle hook.
+    #[cfg(test)]
+    pub(crate) fn for_wakeup_test(workers: usize) -> io::Result<Self> {
+        Self::with_park_timeout(workers, Duration::from_secs(3600))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_idle_hook(&self, f: impl FnMut(crate::hooks::WorkerIdle) + Send + 'static) {
+        self.shared.idle_hook.set(f);
     }
 
     pub fn spawn<F>(&self, f: F) -> JoinHandle<F::Output>

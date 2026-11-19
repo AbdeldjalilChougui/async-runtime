@@ -7,6 +7,8 @@
 //! - [`spawn`], [`spawn_local`], [`join`], [`join_all`].
 
 mod context;
+#[cfg(test)]
+mod hooks;
 pub mod join;
 pub mod local;
 pub mod multi;
@@ -14,6 +16,9 @@ pub mod net;
 pub mod reactor;
 mod task;
 pub mod time;
+
+#[cfg(test)]
+mod lost_wakeup_tests;
 
 pub use context::{spawn, spawn_local};
 pub use join::{join, join_all};
