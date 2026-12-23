@@ -284,6 +284,9 @@ impl Runtime {
     }
 
     /// Run `f` on the calling thread (parking it between polls) while workers run tasks.
+    ///
+    /// Panics if the calling thread is already inside a runtime.
+    #[track_caller]
     pub fn block_on<F: Future>(&self, f: F) -> F::Output {
         struct ThreadWaker(Thread, AtomicBool);
         impl Wake for ThreadWaker {
@@ -295,7 +298,7 @@ impl Runtime {
                 self.0.unpark();
             }
         }
-        let _guard = context::enter(Handle::Multi(self.shared.clone()));
+        let _guard = context::enter_block_on(Handle::Multi(self.shared.clone()));
         let tw = Arc::new(ThreadWaker(thread::current(), AtomicBool::new(false)));
         let waker = Waker::from(tw.clone());
         let mut f = pin!(f);

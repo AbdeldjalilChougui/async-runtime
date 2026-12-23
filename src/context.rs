@@ -41,6 +41,17 @@ pub(crate) fn enter(h: Handle) -> EnterGuard {
     EnterGuard(CURRENT.with(|c| c.borrow_mut().replace(h)))
 }
 
+/// Like [`enter`], but refuses to nest: a `block_on` inside a runtime would block the thread
+/// that has to run the tasks it waits for.
+#[track_caller]
+pub(crate) fn enter_block_on(h: Handle) -> EnterGuard {
+    assert!(
+        CURRENT.with(|c| c.borrow().is_none()),
+        "block_on called inside a runtime; await the future instead"
+    );
+    enter(h)
+}
+
 fn current() -> Handle {
     CURRENT
         .with(|c| c.borrow().clone())

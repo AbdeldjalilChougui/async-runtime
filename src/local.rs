@@ -132,8 +132,12 @@ impl LocalRuntime {
         self.state.queue.idle_hook.set(f);
     }
 
+    /// Run `f` and every spawned task on the calling thread until `f` finishes.
+    ///
+    /// Panics if the calling thread is already inside a runtime.
+    #[track_caller]
     pub fn block_on<F: Future>(&self, f: F) -> F::Output {
-        let _guard = context::enter(Handle::Local(self.state.clone()));
+        let _guard = context::enter_block_on(Handle::Local(self.state.clone()));
         let queue = &self.state.queue;
         let main_waker = Waker::from(Arc::new(TaskWaker { id: MAIN, queue: queue.clone() }));
         let mut main = pin!(f);
