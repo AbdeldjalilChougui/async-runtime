@@ -59,15 +59,17 @@ rt.block_on(async {
   once. A wake on a worker thread pushes to that worker's deque; anywhere else it goes to the
   injector. Idle workers pop local → injector batch → steal from siblings → register as a
   sleeper, re-check, `park_timeout`. A dedicated thread runs the reactor. `block_on` parks
-  the calling thread between polls.
+  the calling thread between polls. A slab of weak task references lets `drop` cancel what
+  never finished: a waiting task and the reactor hold each other, so nothing else would.
 - `task.rs`: `JoinHandle<T>` resolves to `Result<T, JoinError>`; panics inside a task are
-  caught with `catch_unwind` so workers survive.
+  caught with `catch_unwind` so workers survive. A task that is dropped before it finished
+  also resolves its handle (`JoinError::is_cancelled`).
 - `time.rs`: `sleep`, `sleep_until`, `timeout`. A dropped `Sleep` removes its timer.
 - `join.rs`: `join(a, b)` and `join_all(iter)`.
 
 ## Tests
 
-`cargo test` runs 22 tests.
+`cargo test` runs 28 tests. CI runs them with `rustfmt`, `clippy` and the loom models below.
 
 **`tests/runtime.rs` (17):** cross-thread wakeups on both runtimes,
 "100 wakes before a poll runs the task at most a couple of times", `yield_now` interleaving
@@ -76,6 +78,12 @@ cancelled timers not keeping the runtime alive, `join` concurrency, panics → `
 work actually being stolen (tasks run on more than one worker), 10 000 spawned tasks,
 100 concurrent async echo clients (multi) and 50 (local), blocking std clients, connection
 refused, EOF after `shutdown(Write)`.
+
+**`tests/shutdown.rs` (3):** dropping a runtime drops sleeping tasks, closes the connections
+they hold and resolves their `JoinHandle`s.
+
+**`tests/nested_block_on.rs` (3):** `block_on` inside a runtime panics, including the case
+that used to hang.
 
 **Deterministic lost-wake-up tests, `src/lost_wakeup_tests.rs` (5).** Stress runs only
 *might* hit the windows the three re-checks guard. So the runtime has a few `cfg(test)`-only
@@ -137,9 +145,8 @@ Learning project; use Tokio for real work.
 - Linux/macOS via mio; tested on Linux only. TCP only (no UDP, no Unix sockets, no files).
 - No `AsyncRead`/`AsyncWrite` trait impls, so it does not plug into the futures/hyper ecosystem.
 - No cooperative budgeting: a task that never yields hogs its worker.
-- `block_on` on `Runtime` polls the main future on the caller thread; nested `block_on`
-  is not detected.
-- Tasks that never finish are leaked at shutdown rather than cancelled cleanly.
+- `block_on` on `Runtime` polls the main future on the caller thread. Nested `block_on` panics.
+- Dropping a runtime cancels unfinished tasks, but there is no way to cancel a single task.
 - Timers are a `BTreeMap`, not a hierarchical wheel; fine for thousands, not millions.
 
 ## License

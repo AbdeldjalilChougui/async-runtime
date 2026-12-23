@@ -1,9 +1,12 @@
 [package]
 name = "async-runtime"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 authors = ["Abdeldjalil Chougui"]
 license = "MIT"
+repository = "https://github.com/AbdeldjalilChougui/async-runtime"
+# The name belongs to an unrelated crate on crates.io.
+publish = false
 description = "A small async runtime from scratch: local and work-stealing executors, mio reactor, TCP and timers"
 
 [dependencies]
