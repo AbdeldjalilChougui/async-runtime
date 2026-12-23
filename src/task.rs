@@ -7,13 +7,35 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-/// The task panicked. Holds the panic message when it was a string.
+/// Why a task has no output: it panicked, or it was dropped before it finished.
 #[derive(Debug, Clone)]
-pub struct JoinError(pub String);
+pub struct JoinError(Repr);
+
+#[derive(Debug, Clone)]
+enum Repr {
+    /// Holds the panic message when it was a string.
+    Panicked(String),
+    Cancelled,
+}
+
+impl JoinError {
+    /// The task panicked. The message is part of the `Display` output.
+    pub fn is_panic(&self) -> bool {
+        matches!(self.0, Repr::Panicked(_))
+    }
+
+    /// The task was dropped before it finished, because its runtime was dropped.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self.0, Repr::Cancelled)
+    }
+}
 
 impl fmt::Display for JoinError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "task panicked: {}", self.0)
+        match &self.0 {
+            Repr::Panicked(msg) => write!(f, "task panicked: {msg}"),
+            Repr::Cancelled => f.write_str("task was dropped before it finished"),
+        }
     }
 }
 
@@ -72,7 +94,36 @@ impl<F: Future> Future for CatchUnwind<F> {
         match catch_unwind(AssertUnwindSafe(|| inner.poll(cx))) {
             Ok(Poll::Pending) => Poll::Pending,
             Ok(Poll::Ready(v)) => Poll::Ready(Ok(v)),
-            Err(p) => Poll::Ready(Err(JoinError(panic_message(p)))),
+            Err(p) => Poll::Ready(Err(JoinError(Repr::Panicked(panic_message(p))))),
+        }
+    }
+}
+
+/// The sending half of a `JoinHandle`. It lives inside the task, so if the task is dropped
+/// before it finished, the handle resolves with an error instead of waiting forever.
+struct Completer<T> {
+    state: Arc<Mutex<JoinState<T>>>,
+    completed: bool,
+}
+
+impl<T> Completer<T> {
+    fn complete(&mut self, r: Result<T, JoinError>) {
+        self.completed = true;
+        let w = {
+            let mut s = self.state.lock().unwrap();
+            s.result = Some(r);
+            s.waker.take()
+        };
+        if let Some(w) = w {
+            w.wake();
+        }
+    }
+}
+
+impl<T> Drop for Completer<T> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.complete(Err(JoinError(Repr::Cancelled)));
         }
     }
 }
@@ -80,17 +131,10 @@ impl<F: Future> Future for CatchUnwind<F> {
 /// Wrap a future so that it reports its output to a `JoinHandle`.
 pub(crate) fn wrap<F: Future>(f: F) -> (impl Future<Output = ()>, JoinHandle<F::Output>) {
     let state = Arc::new(Mutex::new(JoinState { result: None, waker: None }));
-    let st = state.clone();
+    let mut completer = Completer { state: state.clone(), completed: false };
     let task = async move {
         let r = CatchUnwind(Box::pin(f)).await;
-        let w = {
-            let mut s = st.lock().unwrap();
-            s.result = Some(r);
-            s.waker.take()
-        };
-        if let Some(w) = w {
-            w.wake();
-        }
+        completer.complete(r);
     };
     (task, JoinHandle { state })
 }

@@ -215,7 +215,8 @@ fn panicking_task_reports_join_error_and_runtime_survives() {
     let rt = multi();
     let r = rt.block_on(async { spawn(async { panic!("boom") }).await });
     let e: async_runtime::JoinError = r.unwrap_err();
-    assert!(e.0.contains("boom"));
+    assert!(e.is_panic() && !e.is_cancelled());
+    assert!(e.to_string().contains("boom"));
     assert_eq!(rt.block_on(async { spawn(async { 1 }).await.unwrap() }), 1);
 }
 

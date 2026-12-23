@@ -9,6 +9,7 @@ use crate::context::{self, Handle};
 use crate::reactor::Reactor;
 use crate::task::{self, JoinHandle};
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
+use slab::Slab;
 use std::cell::RefCell;
 use std::future::Future;
 use std::io;
@@ -25,6 +26,8 @@ pub(crate) struct Task {
     future: Mutex<Option<BoxTask>>,
     /// Set while the task sits in some queue, so N wakes enqueue it once.
     scheduled: AtomicBool,
+    /// Key in `Shared::tasks`.
+    id: usize,
     shared: Weak<Shared>,
 }
 
@@ -37,7 +40,7 @@ impl Task {
             if f.as_mut().poll(&mut Context::from_waker(&waker)).is_ready() {
                 *slot = None;
                 if let Some(s) = self.shared.upgrade() {
-                    s.live.fetch_sub(1, SeqCst);
+                    s.tasks.lock().unwrap().remove(self.id);
                 }
             }
         }
@@ -64,7 +67,9 @@ pub(crate) struct Shared {
     sleepers: Mutex<Vec<Thread>>,
     pub(crate) reactor: Arc<Reactor>,
     shutdown: AtomicBool,
-    live: AtomicUsize,
+    /// Every task that has not finished, so that dropping the runtime can cancel them. A
+    /// waiting task is otherwise reachable only through whatever holds its waker.
+    tasks: Mutex<Slab<Weak<Task>>>,
     /// Counts tasks taken from a sibling's deque, for tests and curiosity.
     pub(crate) steals: AtomicUsize,
     /// How long an idle worker parks before re-polling the queues (a safety net only).
@@ -141,12 +146,24 @@ where
     F::Output: Send + 'static,
 {
     let (fut, handle) = task::wrap(f);
-    let t = Arc::new(Task {
-        future: Mutex::new(Some(Box::pin(fut))),
-        scheduled: AtomicBool::new(true),
-        shared: Arc::downgrade(shared),
-    });
-    shared.live.fetch_add(1, SeqCst);
+    if shared.shutdown.load(SeqCst) {
+        // A destructor spawned while the runtime is being dropped. Nothing will run the task;
+        // dropping it here resolves the handle.
+        return handle;
+    }
+    let future: BoxTask = Box::pin(fut);
+    let t = {
+        let mut tasks = shared.tasks.lock().unwrap();
+        let entry = tasks.vacant_entry();
+        let t = Arc::new(Task {
+            future: Mutex::new(Some(future)),
+            scheduled: AtomicBool::new(true),
+            id: entry.key(),
+            shared: Arc::downgrade(shared),
+        });
+        entry.insert(Arc::downgrade(&t));
+        t
+    };
     shared.schedule(t);
     handle
 }
@@ -185,6 +202,9 @@ fn worker_loop(shared: Arc<Shared>, local: Worker<Arc<Task>>, index: usize) {
 }
 
 /// A work-stealing runtime with `n` worker threads plus one reactor thread.
+///
+/// Dropping it stops the threads and drops every unfinished task; their [`JoinHandle`]s
+/// resolve with a cancelled [`crate::JoinError`].
 pub struct Runtime {
     shared: Arc<Shared>,
     threads: Vec<ThreadHandle<()>>,
@@ -203,7 +223,7 @@ impl Runtime {
             sleepers: Mutex::new(Vec::new()),
             reactor: Reactor::new()?,
             shutdown: AtomicBool::new(false),
-            live: AtomicUsize::new(0),
+            tasks: Mutex::new(Slab::new()),
             steals: AtomicUsize::new(0),
             park_timeout,
             #[cfg(test)]
@@ -255,7 +275,7 @@ impl Runtime {
 
     /// Tasks spawned and not yet finished.
     pub fn live_tasks(&self) -> usize {
-        self.shared.live.load(SeqCst)
+        self.shared.tasks.lock().unwrap().len()
     }
 
     /// How many times a worker stole from a sibling's deque.
@@ -303,7 +323,15 @@ impl Drop for Runtime {
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
-        // Break Task -> future -> JoinState cycles of tasks that never finished.
+        // Cancel what never finished. A waiting task and the reactor keep each other alive
+        // (future -> `Sleep` -> reactor -> waker -> task), so drop the futures explicitly.
+        // Destructors run inside the runtime context, with no lock held on the registry.
+        let _guard = context::enter(Handle::Multi(self.shared.clone()));
+        let unfinished: Vec<_> = self.shared.tasks.lock().unwrap().drain().collect();
+        for t in unfinished.iter().filter_map(Weak::upgrade) {
+            let future = t.future.lock().unwrap().take();
+            drop(future);
+        }
         while !matches!(self.shared.injector.steal(), Steal::Empty) {}
     }
 }
